@@ -523,11 +523,19 @@ _OPPOSED_BODY_PAIRS = (
 )
 
 
+_SESSION_SHOT_MAX = 100
+
+
+def _clamp_session_count(value: object, *, default: int = 6) -> int:
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        count = default
+    return max(1, min(_SESSION_SHOT_MAX, count))
+
+
 def _resolve_token_limit(session: dict, single: bool) -> str:
     """Resolve structured model_profile / token_budget with legacy token_limit fallback."""
-    explicit = session.get("token_limit")
-    if isinstance(explicit, str) and explicit.strip():
-        return explicit.strip()
     profile_id = str(session.get("model_profile") or "").strip()
     if profile_id == "custom":
         try:
@@ -538,6 +546,9 @@ def _resolve_token_limit(session: dict, single: bool) -> str:
     if profile_id in _MODEL_PROFILE_BUDGETS:
         budget = _MODEL_PROFILE_BUDGETS[profile_id]
         return f"{profile_id} · {budget}" if budget else "off"
+    explicit = session.get("token_limit")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
     return "off" if single else "512"
 
 
@@ -549,23 +560,27 @@ def lint(
     from .shoot_nodes import FOCUS, FORMATS, FRAMINGS, POSES
 
     issues: list[dict[str, str]] = []
-    session = config.get("session") or {}
-    shot = config.get("shot") or {}
-    scene = config.get("scene") or {}
-    persona = config.get("persona") or {}
-    look = config.get("look") or {}
-    camera = config.get("camera") or {}
-    pose_sec = config.get("pose") or {}
-    negative = config.get("negative") or {}
+    session = config.get("session") if isinstance(config.get("session"), dict) else {}
+    shot = _section(config, "shot")
+    scene = _section(config, "scene")
+    persona = _section(config, "persona")
+    look = _section(config, "look")
+    camera = _section(config, "camera")
+    pose_sec = _section(config, "pose")
+    negative = _section(config, "negative")
 
     # 1. Custom line length (>300 chars)
     own_max = 300
-    own_lines = [
-        ("main prompt", shot.get("main_prompt")),
-        ("own prompt additions", shot.get("custom")),
-        ("scene line", scene.get("details")),
-    ]
-    for idx, lk in enumerate(look.get("looks") or []):
+    own_lines: list[tuple[str, object]] = []
+    if shot is not None:
+        own_lines.extend([
+            ("main prompt", shot.get("main_prompt")),
+            ("own prompt additions", shot.get("custom")),
+        ])
+    if scene is not None:
+        own_lines.append(("scene line", scene.get("details")))
+    look_list = (look or {}).get("looks") or [] if look is not None else []
+    for idx, lk in enumerate(look_list):
         if not isinstance(lk, dict):
             continue
         for k, v in lk.items():
@@ -675,9 +690,11 @@ def lint(
         idxs = [sel.get("pin")] if sel.get("mode") == "pin" else (sel.get("set") or [])
         return [lib[i] for i in idxs if isinstance(i, int) and 0 <= i < len(lib)]
 
-    picked_frames = _resolve_list(camera.get("framings"), FRAMINGS)
-    picked_focus = _resolve_list(camera.get("focus"), FOCUS)
-    picked_poses = _resolve_list(pose_sec.get("poses"), POSES)
+    camera_sel = camera or {}
+    pose_sel = pose_sec or {}
+    picked_frames = _resolve_list(camera_sel.get("framings"), FRAMINGS) if camera is not None else []
+    picked_focus = _resolve_list(camera_sel.get("focus"), FOCUS) if camera is not None else []
+    picked_poses = _resolve_list(pose_sel.get("poses"), POSES) if pose_sec is not None else []
     face_focus = [f for f in picked_focus if f in FACE_FOCUS]
     if face_focus and any(TIERS.get(f) == "figure" for f in picked_frames):
         issues.append(
@@ -694,10 +711,14 @@ def lint(
                 "d": f'"{back_pose}" turns a face focus into the silhouette.',
             }
         )
-    if picked_frames and (camera.get("formats") or {}).get("mode") != "pin":
+    if (
+        camera is not None
+        and picked_frames
+        and (camera_sel.get("formats") or {}).get("mode") != "pin"
+    ):
         fmt_set = [
             f
-            for f in _resolve_list(camera.get("formats"), FORMATS)
+            for f in _resolve_list(camera_sel.get("formats"), FORMATS)
             if f != "follows framing"
         ]
         allowed = {
@@ -713,75 +734,78 @@ def lint(
             )
 
     # 7. Multi-select adherence density & semantic conflicts
-    fields = persona.get("fields") or {}
     as_list = lambda v: list(v) if isinstance(v, list) else ([v] if v else [])
-    fig = as_list(fields.get("figure"))
-    mk = as_list(fields.get("makeup"))
-    sig = as_list(fields.get("signature"))
-    if len(fig) > 3:
-        issues.append(
-            {
-                "t": "density",
-                "d": f"Figure has {len(fig)} picks (>3) -- models often drop or blend excess body traits.",
-            }
-        )
-    if len(mk) > 4:
-        issues.append(
-            {
-                "t": "density",
-                "d": f"Makeup has {len(mk)} picks (>4) -- stacked eye/lip/cheek tags dilute adherence.",
-            }
-        )
-    if len(sig) > 3:
-        issues.append(
-            {
-                "t": "density",
-                "d": f"Signature has {len(sig)} picks (>3) -- too many distinct marks crowd {{person}}.",
-            }
-        )
-    for idx, lk in enumerate(look.get("looks") or []):
-        if isinstance(lk, dict):
-            acc = as_list(lk.get("accessories"))
-            if len(acc) > 4:
-                issues.append(
-                    {
-                        "t": "density",
-                        "d": f"Look {idx + 1} has {len(acc)} accessories (>4) -- excess items risk being ignored.",
-                    }
-                )
-    props = as_list(scene.get("props"))
-    if len(props) > 4:
-        issues.append(
-            {
-                "t": "density",
-                "d": f"Scene has {len(props)} props (>4) -- props compete for attention in {{scene}}.",
-            }
-        )
-
-    whole_builds = [b for b in fig if b in _WHOLE_BUILDS]
-    if len(whole_builds) > 1:
-        issues.append(
-            {
-                "t": "conflict",
-                "d": f"Conflicting builds in Figure: {' vs '.join(whole_builds)} — pick one base build.",
-            }
-        )
-    for a, b in _OPPOSED_BODY_PAIRS:
-        if a in fig and b in fig:
+    if persona is not None:
+        fields = persona.get("fields") if isinstance(persona.get("fields"), dict) else {}
+        fig = as_list(fields.get("figure"))
+        mk = as_list(fields.get("makeup"))
+        sig = as_list(fields.get("signature"))
+        if len(fig) > 3:
             issues.append(
-                {"t": "conflict", "d": f'Opposing Figure traits: "{a}" vs "{b}".'}
+                {
+                    "t": "density",
+                    "d": f"Figure has {len(fig)} picks (>3) -- models often drop or blend excess body traits.",
+                }
             )
-    if "a no-makeup natural look" in mk and len(mk) > 1:
-        issues.append(
-            {
-                "t": "conflict",
-                "d": f'"no-makeup natural look" conflicts with {len(mk) - 1} other makeup pick(s).',
-            }
-        )
+        if len(mk) > 4:
+            issues.append(
+                {
+                    "t": "density",
+                    "d": f"Makeup has {len(mk)} picks (>4) -- stacked eye/lip/cheek tags dilute adherence.",
+                }
+            )
+        if len(sig) > 3:
+            issues.append(
+                {
+                    "t": "density",
+                    "d": f"Signature has {len(sig)} picks (>3) -- too many distinct marks crowd {{person}}.",
+                }
+            )
+        whole_builds = [b for b in fig if b in _WHOLE_BUILDS]
+        if len(whole_builds) > 1:
+            issues.append(
+                {
+                    "t": "conflict",
+                    "d": f"Conflicting builds in Figure: {' vs '.join(whole_builds)} — pick one base build.",
+                }
+            )
+        for a, b in _OPPOSED_BODY_PAIRS:
+            if a in fig and b in fig:
+                issues.append(
+                    {"t": "conflict", "d": f'Opposing Figure traits: "{a}" vs "{b}".'}
+                )
+        if "a no-makeup natural look" in mk and len(mk) > 1:
+            issues.append(
+                {
+                    "t": "conflict",
+                    "d": f'"no-makeup natural look" conflicts with {len(mk) - 1} other makeup pick(s).',
+                }
+            )
+    if look is not None:
+        for idx, lk in enumerate(look_list):
+            if isinstance(lk, dict):
+                acc = as_list(lk.get("accessories"))
+                if len(acc) > 4:
+                    issues.append(
+                        {
+                            "t": "density",
+                            "d": f"Look {idx + 1} has {len(acc)} accessories (>4) -- excess items risk being ignored.",
+                        }
+                    )
+    if scene is not None:
+        props = as_list(scene.get("props"))
+        if len(props) > 4:
+            issues.append(
+                {
+                    "t": "density",
+                    "d": f"Scene has {len(props)} props (>4) -- props compete for attention in {{scene}}.",
+                }
+            )
 
     # 8. Negative enabled but empty
     if (
-        negative.get("enabled")
+        negative is not None
+        and negative.get("enabled")
         and not str(negative.get("text") or "").strip()
         and not (negative.get("presets") or [])
     ):
@@ -812,10 +836,11 @@ def compose(node_data, mode="session", seed=0, variations=1):
         variations = 1
     config = read_config(node_data)
     single = mode == "single shot"
+    session_cfg = config.get("session") if isinstance(config.get("session"), dict) else {}
     count = (
-        max(1, min(variations, 100))
+        _clamp_session_count(variations, default=1)
         if single
-        else int((config.get("session") or {}).get("count", 6) or 6)
+        else _clamp_session_count(session_cfg.get("count", 6))
     )
     prompts, widths, heights, seeds, metas = _run_session(config, count, seed, -1)
     shot_pick = -1

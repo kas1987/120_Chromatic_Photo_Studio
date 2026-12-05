@@ -24,7 +24,10 @@ def violations(root=None):
     root = pathlib.Path(root or ROOT)
     found = []
     node_bin = shutil.which("node")
-    for path in sorted((root / "web").glob("*.js")):
+    js_files = sorted((root / "web").glob("*.js"))
+    if js_files and node_bin is None:
+        found.append("node executable not found (required for web/*.js syntax gate)")
+    for path in js_files:
         text = path.read_text(encoding="utf-8")
         if LIVE.search(text):
             found.append(f"{path.name}: defines liveText")

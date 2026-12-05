@@ -1198,10 +1198,16 @@ function buildPanel(node) {
         if (!document.contains(el)) { clearInterval(sizeTick); sizeObs.disconnect(); return; }
         syncSize();
     }, 900);
+    let onVisibility = null;
+    let previewTimer = 0;
+    let previewGen = 0;
     const prevOnRemoved = node.onRemoved;
     node.onRemoved = function () {
         clearInterval(sizeTick);
         sizeObs.disconnect();
+        if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
+        clearTimeout(previewTimer);
+        previewGen += 1;
         return prevOnRemoved && prevOnRemoved.apply(this, arguments);
     };
 
@@ -1373,8 +1379,6 @@ function buildPanel(node) {
     el.tabIndex = 0;
 
     let preview = { text: "", issues: [], error: "" };
-    let previewTimer = 0;
-    let previewGen = 0;
 
     function previewShape() {
         const t = preview.text || "";
@@ -1447,6 +1451,7 @@ function buildPanel(node) {
             if (gen !== previewGen) return;
             if (!resp.ok) throw new Error(String(resp.status));
             const data = await resp.json();
+            if (gen !== previewGen) return;
             preview = {
                 text: typeof data.text === "string" ? data.text : "",
                 issues: Array.isArray(data.issues) ? data.issues : [],
@@ -1463,9 +1468,10 @@ function buildPanel(node) {
         paintPreview();
     }
 
-    document.addEventListener("visibilitychange", () => {
+    onVisibility = () => {
         if (!document.hidden) schedulePreview();
-    });
+    };
+    document.addEventListener("visibilitychange", onVisibility);
 
     function renderAll() { renderHeader(); renderRail(); renderCenter(); renderRight(); renderDock(); schedulePreview(); }
 
@@ -2092,19 +2098,21 @@ function buildPanel(node) {
                 <option value="natural" ${(state.shot.style_mode || "natural") === "natural" ? "selected" : ""}>${tr("natural language (Flux / Z-Image)")}</option>
                 <option value="tags" ${(state.shot.style_mode || "natural") === "tags" ? "selected" : ""}>${tr("SDXL tags (comma list)")}</option>
             </select></div>
-            <div class="plx-sub">${tr("LIVE TEXT")} <span class="plx-dim ${(budgetOf(state) && tokens > budgetOf(state)) ? "over" : ""}">${tr("estimate")} · ${budgetOf(state) ? `${tokens}/${budgetOf(state)}` : tokens} ${tr("tok")}${budgetOf(state) && tokens > budgetOf(state) ? ` -- ${tr("over the token budget, trim picks or the guard drops slots")}` : ""}</span></div>
+            <div class="plx-sub">${tr("LIVE TEXT")} <span data-live-sub class="plx-dim ${(budgetOf(state) && tokens > budgetOf(state)) ? "over" : ""}">${tr("estimate")} · ${budgetOf(state) ? `${tokens}/${budgetOf(state)}` : tokens} ${tr("tok")}${budgetOf(state) && tokens > budgetOf(state) ? ` -- ${tr("over the token budget, trim picks or the guard drops slots")}` : ""}</span></div>
             <div class="plx-live">${text
                 ? esc(text)
-                : `<span class="plx-dim">${tr("empty -- nothing is picked and nothing is typed yet; the engine composes from your first pick")}</span>`}</div>`;
+                : `<span class="plx-dim">${tr("empty -- nothing is picked and nothing is typed yet; the engine composes from your first pick")}</span>`}</div>
+            <div class="plx-dim" data-live-error>${esc(preview.error || "")}</div>`;
         showLintIssues(issues);
+        const refreshLiveColumn = () => { writeState(node, state); renderRight(); schedulePreview(); };
         right.querySelector("[data-main]").onchange = e => {
-            state.shot.main_prompt = e.target.value; writeState(node, state); renderRight(); };
+            state.shot.main_prompt = e.target.value; refreshLiveColumn(); };
         right.querySelector("[data-custom]").onchange = e => {
-            state.shot.custom = e.target.value; writeState(node, state); renderRight(); };
+            state.shot.custom = e.target.value; refreshLiveColumn(); };
         right.querySelector("[data-stylemode]").onchange = e => {
-            state.shot.style_mode = e.target.value; writeState(node, state); renderRight(); };
+            state.shot.style_mode = e.target.value; refreshLiveColumn(); };
         right.querySelector("[data-trigger]").onchange = e => {
-            state.persona.trigger = e.target.value; writeState(node, state); renderRight(); };
+            state.persona.trigger = e.target.value; refreshLiveColumn(); };
     }
 
     // ---- preview dock: 8 tiles, paging ---------------------------------
@@ -2394,12 +2402,14 @@ function buildPanel(node) {
             <div class="plx-sb-hint">${tr("the seed rides the hidden widget into the queue; the mode is ComfyUI's own control_after_generate")}</div>`;
         seedOverlay.querySelector("[data-seedval]").onchange = (e) => {
             if (seedW) seedW.value = Math.max(0, Math.floor(+e.target.value || 0));
-            renderRight();   // LIVE TEXT rolls its wildcards off the seed
+            renderRight();
+            schedulePreview();
         };
         seedOverlay.querySelector("[data-randseed]").onclick = () => {
             if (seedW) seedW.value = Math.floor(Math.random() * 0x7fffffff);
             seedOverlay.querySelector("[data-seedval]").value = seedW ? seedW.value : 0;
             renderRight();
+            schedulePreview();
         };
         seedOverlay.querySelector("[data-seedmode]").onchange = (e) => {
             if (cagW) cagW.value = e.target.value;
