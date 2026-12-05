@@ -30,3 +30,33 @@ def test_ledger_boundary_flags_a_library_read_and_port_8199(tmp_path):
     found = _boundary().violations(tmp_path)
     assert any("reference library" in item for item in found)
     assert any("8199" in item for item in found)
+
+
+def test_skip_uses_relative_parts_not_absolute_parent_names(tmp_path):
+    """Parent dirs named tests/viewer/.venv must not skip files under root."""
+    root = tmp_path / "tests" / "photo-fix"
+    root.mkdir(parents=True)
+    (root / "app.py").write_text('PORT = 8199\n', encoding="utf-8")
+    (root / "tests" / "fixture.py").parent.mkdir(parents=True)
+    (root / "tests" / "fixture.py").write_text('PORT = 8199\n', encoding="utf-8")
+    found = _boundary().violations(root)
+    assert any("app.py" in item for item in found)
+    assert not any("fixture.py" in item for item in found)
+
+
+def test_scan_includes_mjs_ts_tsx(tmp_path):
+    for name in ("x.mjs", "x.ts", "x.tsx"):
+        (tmp_path / name).write_text("const p = 8199;\n", encoding="utf-8")
+    found = _boundary().violations(tmp_path)
+    assert len([f for f in found if "uses port 8199" in f]) == 3
+
+
+def test_port_8199_requires_digit_boundaries(tmp_path):
+    clean = tmp_path / "clean.py"
+    clean.write_text("const x = 18199;\nconst y = 81990;\n", encoding="utf-8")
+    assert not _boundary().violations(tmp_path)
+    dirty = tmp_path / "dirty.py"
+    dirty.write_text("listen(8199)\n", encoding="utf-8")
+    found = _boundary().violations(tmp_path)
+    assert any("dirty.py" in item for item in found)
+    assert not any("clean.py" in item for item in found)

@@ -2,10 +2,12 @@
 """Photo Studio code must not open the reference ledger or port 8199."""
 
 import pathlib
+import re
 import sys
 
 LEDGER = "reference_library"
-PORT = "8199"
+PORT_RE = re.compile(r"(?<!\d)8199(?!\d)")
+SCAN_SUFFIXES = {".py", ".js", ".mjs", ".ts", ".tsx"}
 SKIP = {".git", "tests", "__pycache__", "node_modules", ".venv", "viewer"}
 
 
@@ -15,9 +17,10 @@ def violations(root=None):
     for path in sorted(root.rglob("*")):
         if not path.is_file():
             continue
-        if any(part in SKIP for part in path.parts):
+        rel_parts = path.relative_to(root).parts
+        if any(part in SKIP for part in rel_parts):
             continue
-        if path.suffix not in {".py", ".js"}:
+        if path.suffix not in SCAN_SUFFIXES:
             continue
         if path.name == "ledger_boundary.py":
             continue
@@ -25,7 +28,7 @@ def violations(root=None):
         rel = path.relative_to(root).as_posix()
         if LEDGER in text:
             found.append(f"{rel}: references the reference library")
-        if PORT in text:
+        if PORT_RE.search(text):
             found.append(f"{rel}: uses port 8199")
     return found
 
