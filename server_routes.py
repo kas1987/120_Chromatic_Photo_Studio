@@ -12,9 +12,44 @@ panel's writes work on any build.
 Registered under /perfectlab/userdata (and /api/perfectlab/userdata via
 the automatic /api prefix mirror).
 """
+
 import os
+import tempfile
 
 from aiohttp import web
+
+_LOOPBACK = {"127.0.0.1", "::1", "::ffff:127.0.0.1", "localhost"}
+
+
+def is_loopback_remote(remote):
+    return str(remote or "").strip().lower() in _LOOPBACK
+
+
+def compose_http(remote, body):
+    """The preview decision the route serves. Loopback only.
+
+    Returns (status, payload). A loopback body gets the same first
+    prompt string compose() returns to the node."""
+    if not is_loopback_remote(remote):
+        return 403, {"error": "loopback only"}
+    if not isinstance(body, dict):
+        return 400, {"error": "json object required"}
+    from .perfectlab_studio import compose
+
+    node_data = body.get("node_data")
+    if node_data is None:
+        node_data = "{}"
+    result = compose(
+        node_data,
+        mode=body.get("mode") or "session",
+        seed=body.get("seed") or 0,
+        variations=body.get("variations") or 1,
+    )
+    return 200, {
+        "text": result["text"],
+        "prompts": result["prompts"],
+        "issues": result.get("issues", []),
+    }
 
 
 def add_routes(routes, user_manager):
@@ -23,7 +58,9 @@ def add_routes(routes, user_manager):
         validator raises on cross-drive absolute names (Windows) and on
         unknown multi-user ids -- both read as a plain rejection here."""
         try:
-            return user_manager.get_request_user_filepath(request, f, create_dir=create_dir)
+            return user_manager.get_request_user_filepath(
+                request, f, create_dir=create_dir
+            )
         except (ValueError, KeyError, OSError):
             return None
 
@@ -46,13 +83,35 @@ def add_routes(routes, user_manager):
         if not path:
             return web.Response(status=403, text="path rejected")
         body = await request.read()
+        tmp = None
         try:
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "wb") as fh:
+            fd, tmp = tempfile.mkstemp(
+                dir=os.path.dirname(path), prefix=".pl-", suffix=".tmp"
+            )
+            with os.fdopen(fd, "wb") as fh:
                 fh.write(body)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+            tmp = None
         except OSError:
+            if tmp:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
             return web.Response(status=400, text="invalid filename")
         return web.json_response(f)
+
+    @routes.post("/perfectlab/compose")
+    async def post_compose(request):
+        try:
+            body = await request.json()
+        except Exception:
+            body = None
+        status, payload = compose_http(request.remote, body)
+        return web.json_response(payload, status=status)
 
     @routes.delete("/perfectlab/userdata")
     async def delete_userdata(request):

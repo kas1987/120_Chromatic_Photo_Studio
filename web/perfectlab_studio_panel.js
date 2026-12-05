@@ -8,6 +8,7 @@
 // SHOT / SESSION in the header; START SHOOT queues the current graph
 // through the API and fills the dock with the rendered frames.
 import { app } from "../../scripts/app.js";
+import { api } from "../../scripts/api.js";
 import { chipGrid, tile, itemImg, toggleFav, attachPresets,
          libAdd, libImgPut, libChips, wireLib, libSync, plRead, plWrite, plDrop,
          PL_VERSION }
@@ -668,306 +669,6 @@ const wcGet = (name) => {
     return null;
 };
 
-// ---- LIVE TEXT estimate -------------------------------------------------
-
-const liveText = (s, seed = 0) => {
-    // a section switched off by its rail dot drops its slot in the engine
-    // (_section returns None) -- the preview must follow, light included
-    const secOff = (k2) => (s.off || []).includes(k2);
-    const personaOff = secOff("persona"), lookOff = secOff("look"),
-          sceneOff = secOff("scene"), styleOff = secOff("style"),
-          camOff = secOff("camera"), poseOff = secOff("pose"),
-          exprOff = secOff("expression");
-    const f = personaOff ? {} : (s.persona.fields || {});
-    // the engine's persona composer, mirrored from person_node.py
-    // compose_blocks: fields fold into blocks (identity, figure, hair,
-    // face, skin, signature -- two fields share most of them, and the
-    // block accumulates), the skin leads with "with", the blocks read in
-    // BLOCK_ORDER, a typed age under 18 floors to 18. A set trigger
-    // drops the face blocks and rides the identity -- or stands alone
-    // as "a person (trigger)" when nothing else names the subject
-    const PBLOCK = { gender: "identity", age: "identity", figure: "figure",
-                     hair: "hair", hair_color: "hair", eyes: "face", makeup: "face",
-                     skin: "skin", signature: "signature", nails: "signature" };
-    const pBlocks = {};
-    for (const [pk, praw] of Object.entries(f)) {
-        const pvals = (Array.isArray(praw) ? praw : (praw ? [praw] : [])).map(String)
-            .map(v => pk === "age"
-                ? v.replace(/\b(\d{1,3})(?=\s*(?:years?[- ]old|yo\b))/gi,
-                            (m2, d2) => String(Math.max(+d2, 18)))
-                : v).filter(Boolean);
-        if (!pvals.length) continue;
-        const ptext = pk === "skin" ? "with " + pvals.join(", ") : pvals.join(", ");
-        const pblk = PBLOCK[pk] || pk;
-        pBlocks[pblk] = ((pBlocks[pblk] ? pBlocks[pblk] + ", " : "") + ptext).replace(/^(?:,\s*)+/, "");
-    }
-    const sigText = personaOff ? "" : (s.persona.signature_text || "").trim();
-    if (sigText)
-        pBlocks.signature = ((pBlocks.signature ? pBlocks.signature + ", " : "") + sigText).replace(/^(?:,\s*)+/, "");
-    const ptrig = personaOff ? "" : (s.persona.trigger || "").trim();
-    if (ptrig) {
-        for (const fb of ["hair", "face", "skin"]) delete pBlocks[fb];
-        pBlocks.identity = pBlocks.identity
-            ? `${pBlocks.identity} (${ptrig})`
-            : `a person (${ptrig})`;
-    }
-    const per = ["identity", "figure", "hair", "face", "skin", "signature"]
-        .map(k2 => pBlocks[k2]).filter(Boolean).join(", ");
-    const look0 = lookOff ? {} : ((s.look.looks || [])[0] || {});
-    // the wardrobe slot rides the SAME composer the engine uses: the
-    // exact mirror of compose_look (materials prefix the garment, "none"
-    // placeholders empty the slot, a lingerie set is the whole outfit, a
-    // hat color sits inside its article, accessories take their color
-    // each and join with "and") -- quirks included
-    const lookText = composeLook(look0);
-    // the template's outfit slot carries its own "wearing", so the
-    // composer's leading one strips off -- the tags branch does the
-    // same with its own replace
-    const outfitSlot = lookText.replace(/^wearing\s+/, "");
-    // the engine walks its lists per shot (shoot_nodes.walk_list): a pin
-    // holds, a picked set rotates, everything else -- mode "all", or a
-    // multi with an empty set -- walks the WHOLE library in the shared
-    // deterministic order. The preview is shot 1 of the session
-    const sesCount = Math.max(1, +s.session.count || 1);
-    // the walked feeds stay whole: the arc couplings swap within the
-    // same feed the engine swaps in (series loop, poses_l/framings_l/focus_l)
-    const posesWalked = poseOff ? [] : walkList(POSE_LIB, s.pose.poses, sesCount, seed, 1);
-    const poses = [posesWalked[0]].filter(Boolean);
-    const framingSel = s.camera.framings;
-    let framingsWalked = [];
-    if (!camOff) {
-        framingsWalked = (s.camera.framing_order === "wide-to-close"
-                    && (framingSel.mode || "all") === "all" && !(framingSel.set || []).length)
-            // the dramaturgy checkbox is a deliberate ask: it walks the
-            // whole library in reverse, widest first -- unlike a plain
-            // unpicked walk, which now contributes nothing
-            ? [...Array(sesCount)].map((_, i2) =>
-                FRAMING_LIB[FRAMING_LIB.length - 1 - (i2 % FRAMING_LIB.length)])
-            : walkList(FRAMING_LIB, framingSel, sesCount, seed, 0);
-    }
-    const framings = [framingsWalked[0]].filter(Boolean);
-    const focusWalked = camOff ? [] : walkList(FOCUS_LIB, s.camera.focus, sesCount, seed, 3);
-    const focus = [focusWalked[0]].filter(Boolean);
-    const fmtSel = s.camera.formats;
-    const fmt = camOff ? [] : [walkList(FORMAT_LIB, fmtSel, sesCount, seed, 4)[0]]
-        .filter(f => f && f !== "follows framing");
-    // the engine's slot writers, mirrored from look_nodes.py and
-    // prompt_assistant.py: the scene leads with "the setting is", the
-    // palette carries its label, a clock hour reads the Prompt
-    // Assistant's own phrases -- the preview must read like the render
-    const propsClause = (s.scene.props || []).length
-        ? "with " + (s.scene.props.length > 1
-            ? s.scene.props.slice(0, -1).join(", ") + " and " + s.scene.props[s.scene.props.length - 1]
-            : s.scene.props[0]) : "";
-    const sceneSlot = sceneOff ? "" : [s.scene.location && "the setting is " + s.scene.location,
-        s.scene.weather, s.scene.details, propsClause].filter(Boolean).join(", ");
-    const styleSlot = [
-        !styleOff && s.style.grade, !styleOff && (s.style.style_film || s.style.film),
-        !styleOff && s.style.palette && "color palette: " + s.style.palette,
-        !camOff && s.camera.lens, !camOff && s.camera.composition,
-    ].filter(Boolean).join(", ");
-    const light = sceneOff ? "" : (s.light.setup || (s.light.hour >= 0 ? clockLight(s.light.hour) : ""));
-    // a picked arc replaces the expression walk outright (the engine's
-    // arc_seq leads) -- the arc's own energies ride META, the preview
-    // only owes the words
-    const expressions = exprOff ? []
-        : (s.expression.arc
-            ? [arcSeq(s.expression.arc, sesCount)[0]]
-            : [walkList(EXPRESSION_LIB, s.expression.expressions, sesCount, seed, 2)[0]])
-        .filter(Boolean);
-    // the engine composes nothing from a blank session (_run_session in
-    // perfectlab_studio.py). A session is blank when the user PICKED
-    // nothing and typed nothing: mode "all" with an empty set is the
-    // walk default and the walk pools are always non-empty -- they are
-    // not picks. Any real pick (or a typed line) switches the full
-    // machinery back on
-    const pickedSel = (sel2) => {
-        sel2 = sel2 || {};
-        if (sel2.mode === "pin") return sel2.pin != null;
-        if (sel2.mode === "multi") return !!(sel2.set && sel2.set.length);
-        return false;
-    };
-    const fmtPicked = (sel2) => {
-        sel2 = sel2 || {};
-        if (sel2.mode === "multi") return !!(sel2.set && sel2.set.length);
-        if (sel2.mode === "pin") return sel2.pin != null && +sel2.pin !== 0;
-        return false;
-    };
-    const anyContent = [
-        s.shot.main_prompt, s.shot.custom, per, outfitSlot,
-        sceneSlot, light, styleSlot,
-        pickedSel(s.pose.poses),
-        (s.expression.arc || "").trim() || pickedSel(s.expression.expressions),
-        pickedSel(s.camera.framings), pickedSel(s.camera.focus), fmtPicked(s.camera.formats),
-    ].some(Boolean);
-    if (!anyContent) return { text: "", raw: "", parts: [], tokens: 0 };
-    // SDXL tag mode: a flat comma list, no prose labels -- the same shape
-    // the engine's tag branch produces
-    if ((s.shot.style_mode || "natural") === "tags") {
-        // tags carry no leading articles: one off the start of every comma
-        // segment (and after a "with" bridge) -- the user's own lines stay
-        const stripArticles = (t) => String(t).replace(
-            /(^|,\s*|\)\s+|\blayered with\s+|\bwith\s+)(a|an|the)\s+/gi, "$1");
-        const tags = [
-            s.shot.main_prompt,
-            per && stripArticles(per),
-            outfitSlot && stripArticles(outfitSlot),
-            !sceneOff && s.scene.location, !sceneOff && s.scene.weather,
-            !sceneOff && s.scene.details, !sceneOff && propsClause,
-            light, styleSlot,
-            // the engine's tag order (perfectlab_studio.py): poses and
-            // expressions ride BEFORE the framing and the focus
-            poses.join(", "),
-            expressions.join(", "),
-            framings.join(", "),
-            focus.join(", "),
-            s.shot.custom,
-        ].filter(Boolean).map(t => (t === s.shot.main_prompt || t === s.shot.custom) ? t : stripArticles(t));
-        const rawTags = tags.join(", ");
-        const textTags = resolveChoices(resolveWildcards(rawTags, seed, wcGet), seed);
-        return { text: textTags, raw: rawTags, parts: tags.filter(Boolean),
-                 tokens: Math.max(1, Math.round(textTags.length / 3.6)) };
-    }
-    const parts = [
-        s.shot.main_prompt,
-        per,
-        lookText,
-        !sceneOff && s.scene.location, !sceneOff && s.scene.weather, !sceneOff && s.scene.details,
-        !sceneOff && propsClause,
-        light, styleSlot,
-        framings.length && `framings: ${framings.join(", ")}`,
-        focus.length && `focus: ${focus.join(", ")}`,
-        fmt.length && `format: ${fmt.join(", ")}${s.camera.framing_order ? " (wide to close)" : ""}`,
-        !camOff && s.camera.lens && `lens: ${s.camera.lens}`,
-        !camOff && s.camera.composition && `composition: ${s.camera.composition}`,
-        poses.length && `poses: ${poses.join(", ")}`,
-        expressions.length && `expressions: ${expressions.join(", ")}`,
-        s.shot.custom,
-    ].filter(Boolean);
-    const raw = parts.join("\n\n");
-    // the engine's own shape: the template's slots filled from this draft.
-    // The JS builders mirror the composers closely enough for a preview;
-    // the engine's text stays the source of truth for what renders
-    const firstOf = (arr) => (arr && arr.length ? arr[0] : "");
-    // the arc's couplings bend the walked values per shot (the series
-    // loop in series_nodes.py), in the engine's own order: the tone
-    // first, the pose, then the crop moves the tier, then the focus
-    // reads the swapped pose and the moved tier, then the placement --
-    // and the close-crop clamp wins last. The preview is shot 1, so
-    // lvl is the arc's own first level
-    const lvl = s.expression.arc ? (arcLevels(s.expression.arc, sesCount)[0] ?? null) : null;
-    let lightV = light;
-    if (lvl != null && lightV && (lvl <= TONE_QUIET_BAND || lvl >= TONE_BOLD_BAND))
-        lightV = toneLight(lightV, lvl <= TONE_QUIET_BAND ? 0 : 1).line;
-    let poseV = firstOf(poses) || "";
-    if (lvl != null && s.session.pose_arc && poseV)
-        poseV = poseForLevel(posesWalked, poseV, lvl, 0);
-    let framingV = framings[0] || "";
-    let tier = TIERS[framingV] || "medium";
-    if (lvl != null && s.session.crop_arc && framingsWalked.length) {
-        framingV = framingForLevel(framingsWalked, framingV, lvl, 0);
-        tier = TIERS[framingV] || "medium";
-    }
-    let focusRaw = firstOf(focus) || "";
-    if (lvl != null && s.session.focus_arc && focusWalked.length)
-        focusRaw = focusForLevel(focusWalked, focusRaw, lvl, 0, tier, poseV);
-    // placement is no longer auto-injected: the prompt carries the user's
-    // picks, and the panel offers no placement picks (mirrors the engine)
-    let placementV = "";
-    // the engine never back-fills an unpicked focus (_focus_for_shot keeps
-    // it empty) -- the reset preview must not invent "the face" either.
-    // A shoe focus on a close crop turns the framing into the floor-level
-    // macro BEFORE the weave reads it
-    const focusV = focusForShot(focusRaw, tier, poseV) || "";
-    let framingTextV = framingV ? framingText(framingV) : "";
-    if (tier === "close" && focusV === "the shoes") framingTextV = MACRO_SHOES;
-    // the trigger already rides inside per (compose_blocks appends it to
-    // the identity block) -- do not add it a second time. The engine
-    // re-weights the persona blocks for the framing (_person_for_shot,
-    // the single-persona path): a macro isolates, a back view keeps the
-    // silhouette story, a close crop keeps the face blocks and drops
-    // the figure, a medium keeps the figure and drops the skin, a wide
-    // keeps only the identity and the figure
-    let personSlot = "";
-    if (per) {
-        let pKeys;
-        if (focusV === "the shoes") pKeys = ["identity", "skin"];
-        else if (["the hands", "the jewelry", "the fabric texture"].includes(focusV))
-            pKeys = ["identity", "skin", "signature"];
-        else if (poseV.includes("back to the camera")) pKeys = ["identity", "figure", "hair"];
-        else if (tier === "close") pKeys = ["identity", "hair", "face", "skin", "signature"];
-        else if (tier === "medium") pKeys = ["identity", "figure", "hair", "face", "signature"];
-        else pKeys = ["identity", "figure"];
-        personSlot = pKeys.map(k2 => pBlocks[k2]).filter(Boolean).join(", ");
-    }
-    const exprPicked = firstOf(expressions) || "";
-    let exprSlot = exprPicked;
-    // a back view cannot also sell a facial expression -- the engine
-    // blanks it before the weave
-    if (poseV === "back to the camera") exprSlot = "";
-    if (s.session.mood_subject && exprSlot && personSlot && framingTextV !== MACRO_SHOES) {
-        personSlot = subjectWeave(personSlot, exprSlot);
-        exprSlot = "";
-    }
-    const slotVals = { person: personSlot, scene: sceneSlot, style: styleSlot,
-        framing: framingTextV,
-        focus: focusV, pose: poseV,
-        placement: placementV,
-        expression: exprSlot, lighting: lightV,
-        outfit: outfitSlot,
-        quality: "" };
-    const tmpl = (s.session.template || "").trim() || DEFAULT_TEMPLATE;
-    let filled = tmpl;
-    for (const k of TEMPLATE_KEYS) filled = filled.split("{" + k + "}").join(slotVals[k] || "");
-    // the engine's auto-trim (series_nodes): over the model's token
-    // limit the guard drops the low-priority slots -- lighting first,
-    // then placement, then style -- and recomposes from the template.
-    // The estimate reads the raw fill, holes included, exactly like
-    // the engine's _tokens; 'off' disables, and an unknown string falls
-    // back to the 512 default the engine falls back to
-    const limitRaw = String(s.session.token_limit ?? "512");
-    const limitNums = limitRaw.match(/\d+/g);
-    const limitNow = limitRaw.trim().toLowerCase() === "off"
-        ? null : (limitNums ? +limitNums[limitNums.length - 1] : 512);
-    if (limitNow) {
-        const tkRaw = (t) => Math.max(1, Math.round(t.length / 3.6));
-        const trimVals = { ...slotVals };
-        for (const dk of ["lighting", "placement", "style"]) {
-            if (tkRaw(filled) <= limitNow) break;
-            if (!trimVals[dk]) continue;
-            trimVals[dk] = "";
-            filled = tmpl;
-            for (const k of TEMPLATE_KEYS) filled = filled.split("{" + k + "}").join(trimVals[k] || "");
-        }
-    }
-    if (!focusV) filled = filled.replace(/focused on\s*(\.|,|$)\s*/g, " ");
-    // dissolve the holes empty slots leave: drop letter-less sentences,
-    // tidy the separator runs -- a reset state reads clean instead of
-    // ". . , focused on the face. . ." and a fully picked state is
-    // untouched
-    let clean = filled.split(/(?<=\.)\s+/)
-        .filter(sg2 => /[a-z]/i.test(sg2)).join(" ");
-    for (let ci = 0; ci < 3; ci++) {
-        clean = clean
-            .replace(/(?:\s*,\s*)+/g, ", ")
-            .replace(/\bwearing[\s,]*(?=[.,]|$)/gi, "")
-            .replace(/\s*,\s*(?=[.]|$)/g, "")
-            .replace(/\.\s*,\s*/g, ". ")
-            .replace(/\s*\.\s*\./g, ".")
-            .replace(/^[,\s]+/, "");
-    }
-    filled = clean.replace(/\s+([.,])/g, "$1").replace(/^[.,\s]+/, "")
-        .replace(/[ .,]+$/, "").replace(/\s{2,}/g, " ").trim();
-    // the engine closes every prompt as a sentence: strip(" ,.") then one
-    // trailing period (series_nodes.py) -- mirror it so the preview is the
-    // rendered text, punctuation included
-    if (filled && !/[.!?]$/.test(filled)) filled += ".";
-    const text = resolveChoices(resolveWildcards(filled, seed, wcGet), seed);
-    return { text, raw, parts: parts.filter(Boolean),
-             tokens: Math.max(1, Math.round(text.length / 3.6)) };
-};
-
-
 // ---- the picks of a section, as one line of tiles ----
 // every section shows what its subsections have picked, the same way the
 // look strip does -- one glance answers "what is already chosen here"
@@ -1497,10 +1198,16 @@ function buildPanel(node) {
         if (!document.contains(el)) { clearInterval(sizeTick); sizeObs.disconnect(); return; }
         syncSize();
     }, 900);
+    let onVisibility = null;
+    let previewTimer = 0;
+    let previewGen = 0;
     const prevOnRemoved = node.onRemoved;
     node.onRemoved = function () {
         clearInterval(sizeTick);
         sizeObs.disconnect();
+        if (onVisibility) document.removeEventListener("visibilitychange", onVisibility);
+        clearTimeout(previewTimer);
+        previewGen += 1;
         return prevOnRemoved && prevOnRemoved.apply(this, arguments);
     };
 
@@ -1671,7 +1378,102 @@ function buildPanel(node) {
     el.addEventListener("keydown", hotkeys);
     el.tabIndex = 0;
 
-    function renderAll() { renderHeader(); renderRail(); renderCenter(); renderRight(); renderDock(); }
+    let preview = { text: "", issues: [], error: "" };
+
+    function previewShape() {
+        const t = preview.text || "";
+        return {
+            text: t,
+            parts: t.split(",").map(part => part.trim()).filter(Boolean),
+            tokens: t ? Math.max(1, Math.round(t.length / 3.6)) : 0,
+        };
+    }
+
+    function showLintIssues(issues) {
+        const lintBtn = header.querySelector("[data-lint]");
+        if (!lintBtn) return;
+        lintBtn.style.display = issues.length ? "" : "none";
+        lintBtn.textContent = issues.length ? "\u26a0 " + issues.length : "";
+        lintBtn.className = "plx-lint " + (issues.length ? "on" : "");
+        lintBtn.onclick = () => {
+            lintOverlay.innerHTML = issues.map(i =>
+                `<div class="plx-sr"><span class="plx-lint-tag">${esc(tr(i.t))}</span>${esc(i.d)}</div>`).join("");
+            const opening = lintOverlay.style.display === "none";
+            closePopups(lintOverlay);
+            lintOverlay.style.display = opening ? "" : "none";
+        };
+    }
+
+    function schedulePreview() {
+        if (document.hidden) return;
+        clearTimeout(previewTimer);
+        previewTimer = setTimeout(refreshPreview, 200);
+    }
+
+    function paintPreview() {
+        const lt = previewShape();
+        const live = right.querySelector(".plx-live");
+        if (live) {
+            if (lt.text) live.textContent = lt.text;
+            else {
+                live.innerHTML = `<span class="plx-dim">${tr("empty -- nothing is picked and nothing is typed yet; the engine composes from your first pick")}</span>`;
+            }
+        }
+        const sub = right.querySelector("[data-live-sub]");
+        if (sub) {
+            const budget = budgetOf(state);
+            sub.className = "plx-dim" + (budget && lt.tokens > budget ? " over" : "");
+            const over = budget && lt.tokens > budget
+                ? " -- " + tr("over the token budget, trim picks or the guard drops slots")
+                : "";
+            sub.textContent = tr("estimate") + " \u00b7 "
+                + (budget ? lt.tokens + "/" + budget : lt.tokens) + " " + tr("tok") + over;
+        }
+        const errEl = right.querySelector("[data-live-error]");
+        if (errEl) errEl.textContent = preview.error || "";
+        showLintIssues(preview.issues || []);
+    }
+
+    async function refreshPreview() {
+        if (document.hidden) return;
+        const gen = ++previewGen;
+        try {
+            const resp = await api.fetchApi("/perfectlab/compose", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    node_data: JSON.stringify(state),
+                    mode: node.widgets?.find(w => w.name === "mode")?.value || "session",
+                    seed: node.widgets?.find(w => w.name === "seed")?.value ?? 0,
+                    variations: node.widgets?.find(w => w.name === "variations")?.value ?? 1,
+                }),
+            });
+            if (gen !== previewGen) return;
+            if (!resp.ok) throw new Error(String(resp.status));
+            const data = await resp.json();
+            if (gen !== previewGen) return;
+            preview = {
+                text: typeof data.text === "string" ? data.text : "",
+                issues: Array.isArray(data.issues) ? data.issues : [],
+                error: "",
+            };
+        } catch (_err) {
+            if (gen !== previewGen) return;
+            preview = {
+                text: preview.text,
+                issues: preview.issues || [],
+                error: "preview unavailable",
+            };
+        }
+        paintPreview();
+    }
+
+    onVisibility = () => {
+        if (!document.hidden) schedulePreview();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    function renderAll() { renderHeader(); renderRail(); renderCenter(); renderRight(); renderDock(); schedulePreview(); }
 
     function renderHeader() {
         const seedW = node.widgets.find(w => w.name === "seed");
@@ -2280,93 +2082,10 @@ function buildPanel(node) {
             if (v) shootTile(b.dataset.shoottile, v); });
     }
 
-    // ---- the prompt linter: token budget, duplicates, brace balance,
-    // choice syntax, wildcard names ----------------------------------------
-    function lintPrompt(lt, s) {
-        const issues = [];
-        // the encoder budget for a self-written entry: 300 characters
-        const OWN_MAX = 300;
-        const ownLines = [
-            ["main prompt", s.shot.main_prompt],
-            ["own prompt additions", s.shot.custom],
-            ["scene line", s.scene.details],
-            ...((s.look.looks || [])).flatMap((l, i) =>
-                Object.entries(l).filter(([k, v]) => typeof v === "string" &&
-                    !k.endsWith("_color") && !k.endsWith("_material") &&
-                    !["name", "base", "lingerie"].includes(k) &&
-                    v.length > OWN_MAX).map(([k, v]) => [`look ${i + 1} ${k.replace(/_.*$/, "")}`, v])),
-        ];
-        for (const [where, line] of ownLines) {
-            if (typeof line === "string" && line.length > OWN_MAX)
-                issues.push({ t: "ownline", d: tr("~w~ is ~n~ characters -- over the ~max~ the model still reads as one intent. Split it or trim.")
-                    .replace("~w~", trw(where)).replace("~n~", line.length).replace("~max~", OWN_MAX) });
-        }
-        const budget = budgetOf(state);
-        if (budget && lt.tokens > budget) issues.push({
-            t: "tokens", d: `${lt.tokens} ${tr("tokens -- over the ~n~ token budget. Trim picks, or the engine's guard drops slots.").replace("~n~", budget)}` });
-        // duplicates: same value picked twice (a pick and a typed copy)
-        const seen = new Set();
-        for (const part of lt.parts) {
-            const k = (part || "").toLowerCase().replace(/[.,]/g, "").trim();
-            if (k.length < 4 || k.includes(":") || k.includes("\n")) continue;
-            if (seen.has(k)) issues.push({ t: "duplicate", d: `"${k}" ${tr("appears twice in the prompt.")}` });
-            seen.add(k);
-        }
-        // unbalanced braces: leftovers after both resolvers ran
-        if ((lt.text.match(/\{/g) || []).length !== (lt.text.match(/\}/g) || []).length)
-            issues.push({ t: "braces", d: tr("Unbalanced { } in the prompt -- a choice or wildcard never resolved.") });
-        // a choice without a pipe is not a choice
-        const pointless = (lt.raw || "").match(/\{[^{}|]+\}/g);
-        if (pointless) issues.push({
-            t: "choice", d: `"${pointless[0]}" ${tr("has no | -- drop the braces or add alternatives.")}` });
-        // a wildcard token that stayed after resolution
-        const wc = lt.text.match(/__([A-Za-z0-9_-]+)__/g);
-        if (wc) issues.push({
-            t: "wildcard", d: `__${wc[0].replace(/__/g, "")}__ ${tr("has no file in web/wildcards/ -- the token goes to the model as-is.")}` });
-        // a custom template: unknown slots leak into the prompt verbatim,
-        // and a template without the person slot loses the persona
-        const tmplStr = ((s.session || {}).template || "").trim();
-        if (tmplStr) {
-            const unknown = (tmplStr.match(/\{[a-z_]+\}/g) || [])
-                .filter(m => !TEMPLATE_KEYS.includes(m.slice(1, -1)));
-            if (unknown.length) issues.push({
-                t: "template", d: `"${unknown[0].slice(1, -1)}" ${tr("is not a template slot -- the bare word leaks into the prompt.")}` });
-            if (!tmplStr.includes("{person}")) issues.push({
-                t: "template", d: tr("The template has no {person} slot -- the persona never reaches the prompt.") });
-        }
-        // pre-flight conflicts: the swaps the engine will make silently,
-        // said out loud BEFORE the GPU pays for them
-        const pickedFrames = (s.camera.framings.mode === "pin" ? [s.camera.framings.pin] : (s.camera.framings.set || []))
-            .map(i => FRAMING_LIB[i]).filter(Boolean);
-        const pickedFocus = (s.camera.focus.mode === "pin" ? [FOCUS_LIB[s.camera.focus.pin]] : (s.camera.focus.set || []).map(i => FOCUS_LIB[i]))
-            .filter(Boolean);
-        const pickedPoses = (s.pose.poses.mode === "pin" ? [POSE_LIB[s.pose.poses.pin]] : (s.pose.poses.set || []).map(i => POSE_LIB[i]))
-            .filter(Boolean);
-        const faceFocus = pickedFocus.filter(f => FACE_FOCUS.includes(f));
-        if (faceFocus.length && pickedFrames.some(f => TIERS[f] === "figure"))
-            issues.push({ t: "conflict", d: `${tr("a face focus like")} "${esc(disp(faceFocus[0]))}" ${tr("does not survive figure crops -- the engine swaps it to the full figure there.")}` });
-        const backPose = pickedPoses.find(pp => pp.includes("back to the camera"));
-        if (faceFocus.length && backPose)
-            issues.push({ t: "conflict", d: `"${esc(disp(backPose))}" ${tr("turns a face focus into the silhouette.")}` });
-        if (pickedFrames.length && s.camera.formats.mode !== "pin") {
-            const fmtSet = (s.camera.formats.set || []).map(i => FORMAT_LIB[i]).filter(f => f && f !== "follows framing");
-            const allowed = new Set(pickedFrames.flatMap(f => TIER_FORMATS[TIERS[f]] || []));
-            const doomed = fmtSet.filter(f => !allowed.has(f));
-            if (doomed.length)
-                issues.push({ t: "conflict", d: `${doomed.map(f => `"${esc(disp(f))}"`).join(", ")} ${tr("drops out of the format walk on crops it contradicts -- pin it if you insist.")}` });
-        }
-        // negative enabled but empty
-        if (s.negative.enabled && !s.negative.text
-            && !(s.negative.presets || []).length)
-            issues.push({ t: "negative", d: tr("The negative is ON but empty -- pick guards or write a line.") });
-        return issues;
-    }
-
     function renderRight() {
-        const lt = liveText(state,
-            +node.widgets.find(w => w.name === "seed")?.value || 0);
+        const lt = previewShape();
         const { text, tokens } = lt;
-        const issues = lintPrompt(lt, state);
+        const issues = preview.issues || [];
         right.innerHTML = `
             <div class="plx-sub">${tr("trigger / prefix")}</div>
             <div class="plx-row"><input class="plx-inp" data-trigger value="${esc(state.persona.trigger)}" placeholder="${tr("LoRA trigger (JW…)")}"></div>
@@ -2379,32 +2098,21 @@ function buildPanel(node) {
                 <option value="natural" ${(state.shot.style_mode || "natural") === "natural" ? "selected" : ""}>${tr("natural language (Flux / Z-Image)")}</option>
                 <option value="tags" ${(state.shot.style_mode || "natural") === "tags" ? "selected" : ""}>${tr("SDXL tags (comma list)")}</option>
             </select></div>
-            <div class="plx-sub">${tr("LIVE TEXT")} <span class="plx-dim ${(budgetOf(state) && tokens > budgetOf(state)) ? "over" : ""}">${tr("estimate")} · ${budgetOf(state) ? `${tokens}/${budgetOf(state)}` : tokens} ${tr("tok")}${budgetOf(state) && tokens > budgetOf(state) ? ` -- ${tr("over the token budget, trim picks or the guard drops slots")}` : ""}</span></div>
+            <div class="plx-sub">${tr("LIVE TEXT")} <span data-live-sub class="plx-dim ${(budgetOf(state) && tokens > budgetOf(state)) ? "over" : ""}">${tr("estimate")} · ${budgetOf(state) ? `${tokens}/${budgetOf(state)}` : tokens} ${tr("tok")}${budgetOf(state) && tokens > budgetOf(state) ? ` -- ${tr("over the token budget, trim picks or the guard drops slots")}` : ""}</span></div>
             <div class="plx-live">${text
                 ? esc(text)
-                : `<span class="plx-dim">${tr("empty -- nothing is picked and nothing is typed yet; the engine composes from your first pick")}</span>`}</div>`;
-        // the linter badge: amber when issues exist, its title carries the list
-        const lintBtn = header.querySelector("[data-lint]");
-        if (lintBtn) {
-            lintBtn.style.display = issues.length ? "" : "none";
-            lintBtn.textContent = `⚠ ${issues.length}`;
-            lintBtn.className = `plx-lint ${issues.length ? "on" : ""}`;
-            lintBtn.onclick = () => {
-                lintOverlay.innerHTML = issues.map(i =>
-                    `<div class="plx-sr"><span class="plx-lint-tag">${esc(tr(i.t))}</span>${esc(i.d)}</div>`).join("");
-                const opening = lintOverlay.style.display === "none";
-                closePopups(lintOverlay);
-                lintOverlay.style.display = opening ? "" : "none";
-            };
-        }
+                : `<span class="plx-dim">${tr("empty -- nothing is picked and nothing is typed yet; the engine composes from your first pick")}</span>`}</div>
+            <div class="plx-dim" data-live-error>${esc(preview.error || "")}</div>`;
+        showLintIssues(issues);
+        const refreshLiveColumn = () => { writeState(node, state); renderRight(); schedulePreview(); };
         right.querySelector("[data-main]").onchange = e => {
-            state.shot.main_prompt = e.target.value; writeState(node, state); renderRight(); };
+            state.shot.main_prompt = e.target.value; refreshLiveColumn(); };
         right.querySelector("[data-custom]").onchange = e => {
-            state.shot.custom = e.target.value; writeState(node, state); renderRight(); };
+            state.shot.custom = e.target.value; refreshLiveColumn(); };
         right.querySelector("[data-stylemode]").onchange = e => {
-            state.shot.style_mode = e.target.value; writeState(node, state); renderRight(); };
+            state.shot.style_mode = e.target.value; refreshLiveColumn(); };
         right.querySelector("[data-trigger]").onchange = e => {
-            state.persona.trigger = e.target.value; writeState(node, state); renderRight(); };
+            state.persona.trigger = e.target.value; refreshLiveColumn(); };
     }
 
     // ---- preview dock: 8 tiles, paging ---------------------------------
@@ -2694,12 +2402,14 @@ function buildPanel(node) {
             <div class="plx-sb-hint">${tr("the seed rides the hidden widget into the queue; the mode is ComfyUI's own control_after_generate")}</div>`;
         seedOverlay.querySelector("[data-seedval]").onchange = (e) => {
             if (seedW) seedW.value = Math.max(0, Math.floor(+e.target.value || 0));
-            renderRight();   // LIVE TEXT rolls its wildcards off the seed
+            renderRight();
+            schedulePreview();
         };
         seedOverlay.querySelector("[data-randseed]").onclick = () => {
             if (seedW) seedW.value = Math.floor(Math.random() * 0x7fffffff);
             seedOverlay.querySelector("[data-seedval]").value = seedW ? seedW.value : 0;
             renderRight();
+            schedulePreview();
         };
         seedOverlay.querySelector("[data-seedmode]").onchange = (e) => {
             if (cagW) cagW.value = e.target.value;
