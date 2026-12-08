@@ -4,3 +4,5 @@ __pycache__/
 .zcode/
 .playwright-mcp/
 node.zip
+.cursor/rules/huggingface-cursor-plugin-off.mdc
+.impeccable/
