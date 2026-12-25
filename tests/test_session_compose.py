@@ -78,6 +78,76 @@ def test_userdata_write_replaces_the_whole_file():
             assert fh.read() == b"sunny\n"
 
 
+def test_userdata_allows_ipv6_loopback():
+    class Manager:
+        def __init__(self, root):
+            self.root = root
+
+        def get_request_user_filepath(self, request, name, create_dir=False):
+            path = os.path.join(self.root, name.replace("/", os.sep))
+            if create_dir:
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+            return path
+
+    class FakeRequest:
+        def __init__(self, remote):
+            self.remote = remote
+            self.query = {"file": "perfectlab_wildcards/mood.txt"}
+            self.headers = {}
+
+        async def read(self):
+            return b"ok"
+
+    async def run(root):
+        routes = web.RouteTableDef()
+        add_routes(routes, Manager(root))
+        app = web.Application()
+        app.add_routes(routes)
+        handlers = {
+            (route.method, route.resource.canonical): route.handler
+            for route in app.router.routes()
+        }
+        post = await handlers[("POST", "/perfectlab/userdata")](FakeRequest("::1"))
+        assert post.status == 200
+        got = await handlers[("GET", "/perfectlab/userdata")](FakeRequest("::1"))
+        assert got.status == 200
+        deleted = await handlers[("DELETE", "/perfectlab/userdata")](FakeRequest("::1"))
+        assert deleted.status == 200
+
+    with tempfile.TemporaryDirectory() as root:
+        asyncio.run(run(root))
+
+
+def test_userdata_rejects_non_loopback_despite_spoofed_forwarded_for():
+    class Manager:
+        def get_request_user_filepath(self, request, name, create_dir=False):
+            raise AssertionError("spoofed X-Forwarded-For must not resolve a path")
+
+    class FakeRequest:
+        def __init__(self, remote):
+            self.remote = remote
+            self.query = {"file": "perfectlab_wildcards/mood.txt"}
+            self.headers = {"X-Forwarded-For": "127.0.0.1"}
+
+        async def read(self):
+            return b"nope"
+
+    async def run():
+        routes = web.RouteTableDef()
+        add_routes(routes, Manager())
+        app = web.Application()
+        app.add_routes(routes)
+        handlers = {
+            (route.method, route.resource.canonical): route.handler
+            for route in app.router.routes()
+        }
+        for method in ("GET", "POST", "DELETE"):
+            resp = await handlers[(method, "/perfectlab/userdata")](FakeRequest("10.1.1.1"))
+            assert resp.status == 403, method
+
+    asyncio.run(run())
+
+
 def test_userdata_routes_reject_non_loopback():
     class Manager:
         def get_request_user_filepath(self, request, name, create_dir=False):
