@@ -14,6 +14,7 @@ import sys
 import pytest
 
 CUSTOM_NODES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, CUSTOM_NODES)
 
 from PerfectLab.person_node import compose_blocks  # noqa: E402
@@ -234,7 +235,7 @@ def test_switched_off_section_drops_its_slots():
 
 
 def test_mirror_file_is_fresh():
-    repo = os.path.join(CUSTOM_NODES, "PerfectLab")
+    repo = ROOT
     gen = os.path.join(repo, "web", "perfectlab_libraries.js")
     before = open(gen, encoding="utf-8").read()
     subprocess.run([sys.executable, os.path.join(repo, "tools", "build_libraries.py")],
@@ -248,7 +249,7 @@ def test_mirror_file_is_fresh():
 def test_js_compose_look_matches_engine():
     """the panel preview must compose the exact text the engine outputs"""
     import json
-    repo = os.path.join(CUSTOM_NODES, "PerfectLab")
+    repo = ROOT
     cases = [
         {"top": "a cropped tank top", "top_color": "champagne gold", "top_material": "silk",
          "bottom": "a pleated mini skirt", "bottom_color": "jet black", "bottom_material": "satin",
@@ -265,7 +266,7 @@ def test_js_compose_look_matches_engine():
             "const cases = " + json.dumps(cases) + ";\n" +
             "console.log(JSON.stringify(cases.map(c => composeLook(c))));")
     r = subprocess.run(["node", "--input-type=module", "-e", code],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     js_results = json.loads(r.stdout)
     for case, js_text in zip(cases, js_results):
@@ -287,7 +288,7 @@ def test_inline_choices_parity_js():
     """the panel preview must pick what the engine picks"""
     import json
     from PerfectLab.perfectlab_studio import resolve_choices
-    repo = os.path.join(CUSTOM_NODES, "PerfectLab")
+    repo = ROOT
     lib_url = "file:///" + os.path.join(repo, "web", "perfectlab_lib.js").replace("\\", "/")
     cases = [
         ["{red|green|blue} dress", 20260204],
@@ -303,7 +304,7 @@ def test_inline_choices_parity_js():
             "const cases = " + json.dumps(cases) + ";\n" +
             "console.log(JSON.stringify(cases.map(c => resolveChoices(c[0], c[1]))));")
     r = subprocess.run(["node", "--input-type=module", "-e", code],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     js = json.loads(r.stdout)
     for (text, seed), js_text in zip(cases, js):
@@ -317,7 +318,7 @@ def test_walk_order_parity_js():
     library in the shared xorshift order"""
     import json
     from PerfectLab.shoot_nodes import _walk_order, walk_list
-    repo = os.path.join(CUSTOM_NODES, "PerfectLab")
+    repo = ROOT
     lib_url = "file:///" + os.path.join(repo, "web", "perfectlab_lib.js").replace("\\", "/")
     cases = [
         # [items, sel, count, seed, salt]
@@ -332,7 +333,7 @@ def test_walk_order_parity_js():
             "const cases = " + json.dumps(cases) + ";\n" +
             "console.log(JSON.stringify(cases.map(c => walkList(...c))));")
     r = subprocess.run(["node", "--input-type=module", "-e", code],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     js = json.loads(r.stdout)
     for (items, sel, count, seed, salt), js_walk in zip(cases, js):
@@ -354,14 +355,14 @@ def test_arc_coupling_parity_js():
                                          _framing_for_level, _focus_for_level,
                                          PLACEMENTS)
     from PerfectLab.shoot_nodes import POSES, FRAMINGS, FOCUS
-    repo = os.path.join(CUSTOM_NODES, "PerfectLab")
+    repo = ROOT
     lib_url = "file:///" + os.path.join(repo, "web", "perfectlab_libraries.js").replace("\\", "/")
     lib2 = "file:///" + os.path.join(repo, "web", "perfectlab_lib.js").replace("\\", "/")
     code = ("import { POSE_LIB, FRAMING_LIB, FOCUS_LIB } from '" + lib_url + "';\n"
             + "import { PLACEMENT_LIB } from '" + lib2 + "';\n"
             + "console.log(JSON.stringify({poses: POSE_LIB, places: PLACEMENT_LIB, frames: FRAMING_LIB, focus: FOCUS_LIB}));")
     r = subprocess.run(["node", "--input-type=module", "-e", code],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     js_libs = json.loads(r.stdout)
     assert js_libs["poses"] == POSES, "POSE_LIB drift vs POSES"
@@ -424,7 +425,7 @@ def test_arc_coupling_parity_js():
              + "  : focusForLevel(feed, item, lvl, i, tier, pose))));")
     try:
         r2 = subprocess.run(["node", "--input-type=module", "-e", code2],
-                            capture_output=True, text=True,
+                            capture_output=True, text=True, encoding="utf-8",
                             env={**os.environ, "PLX_CASES": cases_path})
     finally:
         os.unlink(cases_path)
@@ -434,18 +435,18 @@ def test_arc_coupling_parity_js():
     assert not drift, f"coupling drift: {drift[:5]}"
 
 
-def test_wildcard_dir_priority_live_root_first():
-    """the panel writes wildcards through the server's userdata route,
-    which lands directly under user/default/perfectlab_wildcards; an
-    empty legacy userdata-nested folder must never shadow it -- the
-    FILE decides, not the folder"""
+def test_wildcard_dir_priority_userdata_first():
+    """userdata/perfectlab_wildcards is checked before the older
+    user/default/perfectlab_wildcards folder. A file that exists only
+    in the older folder is still read later."""
     from PerfectLab.perfectlab_studio import _user_wildcards_dirs
     dirs = [d.replace("\\", "/") for d in _user_wildcards_dirs()]
     assert dirs, "no candidate wildcard dirs at all"
-    # the FIRST candidate is the live root the panel writes to; its
-    # legacy userdata-nested sibling comes right after, never before
-    assert dirs[0].endswith("user/default/perfectlab_wildcards"), dirs
-    assert "userdata" in dirs[1], dirs
+    userdata = [i for i, d in enumerate(dirs)
+                if d.endswith("user/default/userdata/perfectlab_wildcards")]
+    older = [i for i, d in enumerate(dirs)
+             if d.endswith("user/default/perfectlab_wildcards") and "/userdata/" not in d]
+    assert userdata and older and userdata[0] < older[0], dirs
 
 
 def test_user_override_merge_parity_js():
@@ -504,7 +505,7 @@ def test_user_override_merge_parity_js():
         py_arc = [list(arc_seq("my own arc", 5)),
                   [round(x, 6) for x in arc_levels("my own arc", 5)]]
 
-        repo = os.path.join(CUSTOM_NODES, "PerfectLab")
+        repo = ROOT
         libs = "file:///" + os.path.join(repo, "web", "perfectlab_libraries.js").replace("\\", "/")
         lib = "file:///" + os.path.join(repo, "web", "perfectlab_lib.js").replace("\\", "/")
         code = ("import { setUserEnergy, setUserToneSwaps, setUserArcs, poseForLevel, placementForLevel, framingForLevel, focusForLevel, toneLight, arcSeq, arcLevels } from '" + lib + "';\n"
@@ -524,7 +525,7 @@ def test_user_override_merge_parity_js():
                 + "  arc: [arcSeq('my own arc', 5), arcLevels('my own arc', 5)]\n"
                 + "}));")
         r = subprocess.run(["node", "--input-type=module", "-e", code],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, encoding="utf-8")
         assert r.returncode == 0, r.stderr
         js = _json.loads(r.stdout)
         drift = [(c, j, p) for c, j, p in zip(cases, js["swaps"], py) if j != p]
@@ -573,6 +574,34 @@ def test_reshoot_renders_one_prompt():
     state["session"]["reshoot_shot"] = 0
     prompts, *_ = node.process(_json.dumps(state), "session", 100, 1)
     assert len(prompts) == 3
+
+
+@pytest.mark.parametrize("style_mode,prefix", [
+    ("natural", "studio portrait"), ("tags", "studio portrait"), ("natural", ""),
+])
+@pytest.mark.parametrize("fixed_seed", [False, True])
+def test_reshoot_replaces_only_its_frame_and_advances_seed(style_mode, prefix, fixed_seed):
+    import json
+
+    state = {
+        "shot": {"style_mode": style_mode, "main_prompt": prefix},
+        "session": {"count": 3, "takes": 2, "fixed_seed": fixed_seed},
+    }
+    node = perfectlab_studio.PerfectLabStudio()
+    original = node.process(json.dumps(state), "session", 100, 1)
+    assert len(original[0]) >= 3
+    frame = original[5][2]
+    state["session"]["reshoot_shot"] = 3
+    for attempt in (1, 2):
+        state["session"]["reshoot_attempt"] = attempt
+        result = node.process(json.dumps(state), "session", 100, 1)
+        assert [len(port) for port in result] == [1] * 6
+        assert result[0][0] == original[0][2]
+        assert result[2][0] == original[2][2]
+        assert result[3][0] == original[3][2]
+        assert result[4][0] == original[4][2] + attempt
+        assert result[5][0]["shot"] == frame["shot"]
+        assert result[5][0]["reshoot"] is True
 
 
 def test_template_duplicate_slots_fill():
@@ -670,7 +699,7 @@ def test_subject_weave_parity_js():
     with and without a tail after the person's first comma"""
     import json
     from PerfectLab.series_nodes import _subject_weave
-    repo = os.path.join(CUSTOM_NODES, "PerfectLab")
+    repo = ROOT
     lib_url = "file:///" + os.path.join(repo, "web", "perfectlab_lib.js").replace("\\", "/")
     pairs = [
         ["a young woman", "a teasing wink with the tongue out"],
@@ -685,7 +714,7 @@ def test_subject_weave_parity_js():
             "const pairs = " + json.dumps(pairs) + ";\n" +
             "console.log(JSON.stringify(pairs.map(([p, e]) => subjectWeave(p, e))));")
     r = subprocess.run(["node", "--input-type=module", "-e", code],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     js = json.loads(r.stdout)
     for (person, expr), js_text in zip(pairs, js):
@@ -726,7 +755,7 @@ def test_arc_sequence_parity_js():
     between the engine and the preview, for every arc and every length"""
     import json
     from PerfectLab.shoot_nodes import arc_seq, arc_levels
-    repo = os.path.join(CUSTOM_NODES, "PerfectLab")
+    repo = ROOT
     lib_url = "file:///" + os.path.join(repo, "web", "perfectlab_lib.js").replace("\\", "/")
     names = sorted(arc_seq.__globals__.get("ARCS", arc_seq.__globals__.get("ARC_LIB"))
                    or arc_seq.__globals__["_arc_tables"]()[0])
@@ -735,7 +764,7 @@ def test_arc_sequence_parity_js():
             "const cases = " + json.dumps(cases) + ";\n" +
             "console.log(JSON.stringify(cases.map(([n, c]) => [arcSeq(n, c), arcLevels(n, c)])));")
     r = subprocess.run(["node", "--input-type=module", "-e", code],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, encoding="utf-8")
     assert r.returncode == 0, r.stderr
     js = json.loads(r.stdout)
     for (name, count), (js_seq, js_levels) in zip(cases, js):

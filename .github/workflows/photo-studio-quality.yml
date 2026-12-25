@@ -1,0 +1,28 @@
+name: Photo Studio quality checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install test dependencies
+        run: python -m pip install pytest aiohttp
+      - name: Panel preflight (node --check on web/*.js)
+        run: python scripts/preflight.py
+      - name: Ledger boundary (reference_library, port 8199, ref_lookup, TaxonomyCatalog, plate keys)
+        run: python scripts/ledger_boundary.py
+      - name: Pytest
+        run: python -m pytest -q

@@ -16,8 +16,14 @@ here as literals and travel through the same generated file.
 import json
 import os
 import sys
+import types
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+pkg = types.ModuleType("PerfectLab")
+pkg.__path__ = [ROOT]
+pkg.__file__ = os.path.join(ROOT, "__init__.py")
+pkg.__package__ = "PerfectLab"
+sys.modules["PerfectLab"] = pkg
 
 from PerfectLab import look_nodes, person_node, series_nodes, shoot_nodes, wardrobe_node  # noqa: E402
 
