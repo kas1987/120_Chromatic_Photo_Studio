@@ -321,15 +321,17 @@ const trw = (s) => String(s ?? "").split(" ").map(w => tr(w)).join(" ");
 // guard reads (session.token_limit carries the same "Name · N" string).
 // "custom" takes the number from the token_budget field, "off" disables
 const MODEL_PROFILES = [
+    { id: "krea2", label: "Krea 2", budget: 512, style: "natural" },
     { id: "z_image", label: "Z-Image / Turbo", budget: 400, style: "natural" },
     { id: "flux", label: "Flux.1", budget: 512, style: "natural" },
-    { id: "krea2", label: "Krea 2", budget: 512, style: "natural" },
     { id: "qwen", label: "Qwen-Image", budget: 1024, style: "natural" },
     { id: "sdxl", label: "SDXL", budget: 75, style: "tags" },
     { id: "custom", label: "Custom", budget: 0, style: null },
     { id: "off", label: "Off", budget: 0, style: null },
 ];
-const profileOf = (s) => MODEL_PROFILES.find(p => p.id === (s.session.model_profile || "z_image")) || MODEL_PROFILES[0];
+const profileOf = (s) => MODEL_PROFILES.find(p => p.id === (s.session.model_profile || "krea2"))
+    || MODEL_PROFILES.find(p => p.id === "krea2")
+    || MODEL_PROFILES[0];
 const budgetOf = (s) => {
     const p = profileOf(s);
     if (p.id === "off") return 0;
@@ -393,8 +395,8 @@ const DEFAULT_STATE = () => ({
     session: { count: 6, takes: 1, mood_subject: true, takes_arc: false, fixed_seed: false,
                pose_arc: false, place_arc: false, crop_arc: false, focus_arc: false,
                look_rotation: "blocks", reshoot_shot: 0,
-               model_profile: "z_image", token_budget: 400, template: "",
-               token_limit: "Z-Image / Turbo · 400" },
+               model_profile: "krea2", token_budget: 512, template: "",
+               token_limit: "Krea 2 · 512" },
 });
 
 function readState(node) {
@@ -1071,8 +1073,8 @@ function buildPanel(node) {
     // engine would guard at its own default while the linter watched the
     // profile's -- normalize both to the same string
     if (state.session && state.session.model_profile === undefined) {
-        state.session.model_profile = "z_image";
-        state.session.token_budget = 400;
+        state.session.model_profile = "krea2";
+        state.session.token_budget = 512;
         state.session.token_limit = tokenLimitOf(state);
     }
     // the panel opens on the photo-rich hair field -- the value-only fields
@@ -2502,8 +2504,8 @@ function buildPanel(node) {
             session: { count: 1, takes: 1, mood_subject: true, takes_arc: false,
                        pose_arc: false, place_arc: false, crop_arc: false, focus_arc: false,
                        look_rotation: "blocks", reshoot_shot: 0,
-                       model_profile: "z_image", token_budget: 400, template: "",
-                       token_limit: "Z-Image / Turbo · 400" }
+                       model_profile: "krea2", token_budget: 512, template: "",
+                       token_limit: "Krea 2 · 512" }
         });
         writeState(node, tileState);
         let p;

@@ -4,10 +4,10 @@ import asyncio
 import json
 import os
 import tempfile
+from pathlib import Path
 
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-
 from PerfectLab.perfectlab_studio import PerfectLabStudio, compose
 from PerfectLab.server_routes import add_routes, compose_http, is_loopback_remote
 
@@ -76,3 +76,44 @@ def test_userdata_write_replaces_the_whole_file():
         assert leftover == []
         with open(written, "rb") as fh:
             assert fh.read() == b"sunny\n"
+
+
+def test_userdata_routes_reject_non_loopback():
+    class Manager:
+        def get_request_user_filepath(self, request, name, create_dir=False):
+            raise AssertionError("non-loopback userdata must not resolve a path")
+
+    class FakeRequest:
+        def __init__(self, remote):
+            self.remote = remote
+            self.query = {"file": "perfectlab_wildcards/mood.txt"}
+
+        async def read(self):
+            return b"nope"
+
+    async def run():
+        routes = web.RouteTableDef()
+        add_routes(routes, Manager())
+        app = web.Application()
+        app.add_routes(routes)
+        handlers = {
+            (route.method, route.resource.canonical): route.handler
+            for route in app.router.routes()
+        }
+        for method in ("GET", "POST", "DELETE"):
+            resp = await handlers[(method, "/perfectlab/userdata")](FakeRequest("10.1.1.1"))
+            assert resp.status == 403, method
+            resp_none = await handlers[(method, "/perfectlab/userdata")](FakeRequest(None))
+            assert resp_none.status == 403, method
+
+    asyncio.run(run())
+
+
+def test_new_session_defaults_to_krea2_and_keeps_saved_z_image():
+    panel = Path(__file__).resolve().parents[1] / "web" / "perfectlab_studio_panel.js"
+    text = panel.read_text(encoding="utf-8")
+    assert 'model_profile: "krea2"' in text
+    assert 'token_limit: "Krea 2 · 512"' in text
+    assert 's.session.model_profile || "krea2"' in text
+    assert '{ id: "z_image", label: "Z-Image / Turbo"' in text
+    assert 'model_profile: "z_image"' not in text

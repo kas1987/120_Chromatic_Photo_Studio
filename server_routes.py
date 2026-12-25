@@ -66,6 +66,8 @@ def add_routes(routes, user_manager):
 
     @routes.get("/perfectlab/userdata")
     async def read_userdata(request):
+        if not is_loopback_remote(request.remote):
+            return web.Response(status=403, text="loopback only")
         f = request.query.get("file", "")
         if not f:
             return web.Response(status=400, text="file query parameter required")
@@ -76,6 +78,8 @@ def add_routes(routes, user_manager):
 
     @routes.post("/perfectlab/userdata")
     async def write_userdata(request):
+        if not is_loopback_remote(request.remote):
+            return web.Response(status=403, text="loopback only")
         f = request.query.get("file", "")
         if not f:
             return web.Response(status=400, text="file query parameter required")
@@ -115,6 +119,8 @@ def add_routes(routes, user_manager):
 
     @routes.delete("/perfectlab/userdata")
     async def delete_userdata(request):
+        if not is_loopback_remote(request.remote):
+            return web.Response(status=403, text="loopback only")
         f = request.query.get("file", "")
         if not f:
             return web.Response(status=400, text="file query parameter required")
